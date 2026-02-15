@@ -701,10 +701,19 @@ public class JavaBuild {
       File contentsOrig = new File(Platform.getJavaHome(), "../../../..");
 
       if (embedJava) {
-        File jdkFolder = new File(Platform.getJavaHome(), "../..");
-        String jdkFolderName = jdkFolder.getCanonicalFile().getName();
-        jvmRuntime = "<key>JVMRuntime</key>\n    <string>" + jdkFolderName + "</string>";
-        jdkPath = new File(dotAppFolder, "Contents/PlugIns/" + jdkFolderName).getAbsolutePath();
+        if (System.getProperty("compose.application.resources.dir") != null) {
+          // Compose bundles the JDK as a flat directory in resources/jdk.
+          // We'll wrap it in a macOS JDK bundle structure (Contents/Home/)
+          // when copying to PlugIns below.
+          jvmRuntime = "<key>JVMRuntime</key>\n    <string>jdk</string>";
+          jdkPath = new File(dotAppFolder, "Contents/PlugIns/jdk").getAbsolutePath();
+        } else {
+          // Traditional macOS JDK bundle: java.home is at <name>/Contents/Home
+          File jdkFolder = new File(Platform.getJavaHome(), "../..");
+          String jdkFolderName = jdkFolder.getCanonicalFile().getName();
+          jvmRuntime = "<key>JVMRuntime</key>\n    <string>" + jdkFolderName + "</string>";
+          jdkPath = new File(dotAppFolder, "Contents/PlugIns/" + jdkFolderName).getAbsolutePath();
+        }
       }
 
       File contentsFolder = new File(dotAppFolder, "Contents");
@@ -751,12 +760,24 @@ public class JavaBuild {
           try {
             var jdk = Files.list(new File(resources).toPath())
                     .filter(Files::isDirectory)
-                    .filter(p -> p.getFileName().toString().startsWith("jdk-"))
+                    .filter(p -> p.getFileName().toString().startsWith("jdk"))
                     .findFirst()
                     .orElseThrow();
-            var target = new File(contentsFolder, "PlugIns/");
-            target.mkdirs();
-            Util.copyDirNative(jdk.toFile(), target);
+            // The stub launcher finds the JDK at:
+            // PlugIns/<JVMRuntime>/Contents/Home/lib/libjli.dylib
+            // We only create the Contents/Home/ structure (not a full
+            // macOS bundle with Info.plist) so that codesign doesn't
+            // try to treat the JDK directory as a nested bundle.
+            File jdkContents = new File(contentsFolder, "PlugIns/jdk/Contents");
+            jdkContents.mkdirs();
+            // cp -a into non-existent "Home" dir creates it with the JDK contents
+            File jdkHome = new File(jdkContents, "Home");
+            Util.copyDirNative(jdk.toFile(), jdkHome);
+
+            // Remove JDK development directories not needed at runtime.
+            for (String dir : new String[]{"demo", "include", "jmods", "legal", "man"}) {
+              Util.removeDir(new File(jdkHome, dir));
+            }
           } catch (IOException e) {
             e.printStackTrace();
           }
@@ -765,8 +786,6 @@ public class JavaBuild {
                   new File(contentsFolder, "Resources/en.lproj"));
           Util.copyFile(new File(resources, "modes/java/application/application.icns"),
                   new File(contentsFolder, "Resources/application.icns"));
-
-
         }
 
       }
@@ -951,9 +970,6 @@ public class JavaBuild {
       String appPath = dotAppFolder.getAbsolutePath();
       if (Platform.isMacOS()) {
         if (MacPlatform.isXcodeInstalled()) {
-//        if (embedJava) {
-//          ProcessHelper.ffs("codesign", "--force", "--sign", "--deep", "-", jdkPath);
-//        }
           ProcessHelper.ffs("codesign", "--force", "--deep", "--sign", "-", appPath);
         } else {
           System.err.println("Xcode not installed, install it and manually sign this app:");
